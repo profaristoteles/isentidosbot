@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import { query } from '../db';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { sendTextMessage } from '../services/evolution';
 
 const router = Router();
 
@@ -167,6 +168,56 @@ router.delete('/:id', async (req: AuthRequest, res: Response) => {
   } catch (error: any) {
     console.error('Erro ao excluir boas-vindas:', error);
     return res.status(500).json({ error: 'Erro ao excluir mensagem.' });
+  }
+});
+
+// POST /api/boas-vindas/test - Enviar mensagem de teste para o grupo escolhido
+router.post('/test', async (req: AuthRequest, res: Response) => {
+  const { grupo_id, mensagem } = req.body;
+
+  if (!grupo_id || !mensagem) {
+    return res.status(400).json({ error: 'Grupo e mensagem são obrigatórios para o teste.' });
+  }
+
+  try {
+    const grupoRes = await query('SELECT * FROM grupos WHERE id = $1', [grupo_id]);
+    if (grupoRes.rowCount === 0) {
+      return res.status(404).json({ error: 'Grupo não encontrado.' });
+    }
+    const grupo = grupoRes.rows[0];
+
+    // Substituir variáveis dinâmicas com dados de demonstração
+    let preview = mensagem;
+    preview = preview.replace(/\{nome\}/gi, 'Membro Exemplo');
+    preview = preview.replace(/\{pushName\}/gi, 'Membro Exemplo');
+    preview = preview.replace(/\{numero\}/gi, '5585999998888');
+    preview = preview.replace(/\{grupo\}/gi, grupo.nome);
+
+    const textoFinal = `🧪 *[TESTE DO SISTEMA - BOAS-VINDAS]*\n\n${preview}`;
+    await sendTextMessage(grupo.jid_whatsapp, textoFinal);
+
+    await query(
+      `INSERT INTO logs (tipo_evento, grupo_id, detalhe, status) VALUES ($1, $2, $3, $4)`,
+      [
+        'boas_vindas',
+        grupo.id,
+        `Mensagem de teste de boas-vindas disparada com sucesso para o grupo "${grupo.nome}"`,
+        'sucesso',
+      ]
+    );
+
+    return res.json({
+      message: `Mensagem de teste enviada com sucesso para o grupo "${grupo.nome}"! Verifique no WhatsApp.`,
+    });
+  } catch (error: any) {
+    console.error('Erro ao enviar teste de boas-vindas:', error);
+    try {
+      await query(
+        `INSERT INTO logs (tipo_evento, detalhe, status) VALUES ($1, $2, $3)`,
+        ['boas_vindas', `Falha no teste de boas-vindas: ${error.message}`, 'erro']
+      );
+    } catch (_) {}
+    return res.status(500).json({ error: `Falha ao enviar teste via Evolution API: ${error.message}` });
   }
 });
 

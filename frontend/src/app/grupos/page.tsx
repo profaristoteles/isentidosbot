@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import api from '../../lib/api';
-import { Users, Plus, RefreshCw, Trash2, Edit2, CheckCircle, XCircle } from 'lucide-react';
+import { Users, Plus, RefreshCw, Trash2, Edit2, CheckCircle, XCircle, ShieldAlert, ShieldCheck } from 'lucide-react';
 
 export default function GruposPage() {
   const [grupos, setGrupos] = useState<any[]>([]);
@@ -15,6 +15,7 @@ export default function GruposPage() {
   const [nome, setNome] = useState('');
   const [jidWhatsapp, setJidWhatsapp] = useState('');
   const [ativo, setAtivo] = useState(true);
+  const [bloquearInternacionais, setBloquearInternacionais] = useState(false);
 
   const loadGrupos = async () => {
     setLoading(true);
@@ -52,11 +53,13 @@ export default function GruposPage() {
       setNome(grupo.nome);
       setJidWhatsapp(grupo.jid_whatsapp);
       setAtivo(grupo.ativo);
+      setBloquearInternacionais(Boolean(grupo.bloquear_internacionais));
     } else {
       setEditingGroup(null);
       setNome('');
       setJidWhatsapp('');
       setAtivo(true);
+      setBloquearInternacionais(false);
     }
     setModalOpen(true);
   };
@@ -65,9 +68,19 @@ export default function GruposPage() {
     e.preventDefault();
     try {
       if (editingGroup) {
-        await api.put(`/grupos/${editingGroup.id}`, { nome, jid_whatsapp: jidWhatsapp, ativo });
+        await api.put(`/grupos/${editingGroup.id}`, {
+          nome,
+          jid_whatsapp: jidWhatsapp,
+          ativo,
+          bloquear_internacionais: bloquearInternacionais,
+        });
       } else {
-        await api.post('/grupos', { nome, jid_whatsapp: jidWhatsapp, ativo });
+        await api.post('/grupos', {
+          nome,
+          jid_whatsapp: jidWhatsapp,
+          ativo,
+          bloquear_internacionais: bloquearInternacionais,
+        });
       }
       setModalOpen(false);
       loadGrupos();
@@ -95,7 +108,7 @@ export default function GruposPage() {
             <Users className="w-6 h-6 text-sky-400" />
             <span>Grupos de WhatsApp</span>
           </h1>
-          <p className="text-sm text-slate-400">Cadastre e sincronize os grupos gerenciados via Evolution API</p>
+          <p className="text-sm text-slate-400">Cadastre, sincronize e gerencie segurança anti-bot e boas-vindas dos grupos</p>
         </div>
 
         <div className="flex items-center space-x-3">
@@ -126,6 +139,7 @@ export default function GruposPage() {
               <tr>
                 <th className="py-4 px-6">Nome do Grupo</th>
                 <th className="py-4 px-6">JID do WhatsApp</th>
+                <th className="py-4 px-6">Anti-Internacional</th>
                 <th className="py-4 px-6">Boas-Vindas</th>
                 <th className="py-4 px-6">Agendamentos</th>
                 <th className="py-4 px-6">Status</th>
@@ -135,13 +149,13 @@ export default function GruposPage() {
             <tbody className="divide-y divide-white/5">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-xs text-slate-500">
+                  <td colSpan={7} className="py-8 text-center text-xs text-slate-500">
                     Carregando grupos cadastrados...
                   </td>
                 </tr>
               ) : grupos.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-xs text-slate-500">
+                  <td colSpan={7} className="py-8 text-center text-xs text-slate-500">
                     Nenhum grupo cadastrado. Clique em "Sincronizar Evolution API" ou "Cadastrar Grupo".
                   </td>
                 </tr>
@@ -150,6 +164,19 @@ export default function GruposPage() {
                   <tr key={grupo.id} className="hover:bg-white/[0.02] transition-colors">
                     <td className="py-4 px-6 font-medium text-white">{grupo.nome}</td>
                     <td className="py-4 px-6 font-mono text-xs text-slate-400">{grupo.jid_whatsapp}</td>
+                    <td className="py-4 px-6 text-xs">
+                      {grupo.bloquear_internacionais ? (
+                        <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full bg-rose-500/10 text-rose-300 border border-rose-500/20 font-medium text-[11px]" title="Bots e participantes com DDI diferente de +55 são expulsos automaticamente">
+                          <ShieldCheck className="w-3.5 h-3.5 text-rose-400" />
+                          <span>Bloqueio Ativo</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full bg-slate-500/10 text-slate-400 border border-slate-500/20 text-[11px]">
+                          <ShieldAlert className="w-3.5 h-3.5 text-slate-500" />
+                          <span>Permitido</span>
+                        </span>
+                      )}
+                    </td>
                     <td className="py-4 px-6 text-xs">
                       {grupo.boas_vindas_mensagem ? (
                         <span className="text-emerald-400 flex items-center space-x-1">
@@ -240,7 +267,7 @@ export default function GruposPage() {
                 />
               </div>
 
-              <div className="flex items-center space-x-2 pt-2">
+              <div className="flex items-center space-x-2 pt-1">
                 <input
                   type="checkbox"
                   id="ativo"
@@ -251,6 +278,27 @@ export default function GruposPage() {
                 <label htmlFor="ativo" className="text-xs font-medium text-slate-300">
                   Grupo Ativo para Automações
                 </label>
+              </div>
+
+              {/* Opção de Bloqueio de Números Internacionais */}
+              <div className="p-3.5 rounded-xl bg-rose-500/5 border border-rose-500/20 space-y-2">
+                <div className="flex items-center space-x-2.5">
+                  <input
+                    type="checkbox"
+                    id="bloquearInternacionais"
+                    checked={bloquearInternacionais}
+                    onChange={(e) => setBloquearInternacionais(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-700 bg-slate-900 text-rose-500 focus:ring-rose-500"
+                  />
+                  <label htmlFor="bloquearInternacionais" className="text-xs font-semibold text-white flex items-center space-x-1.5 cursor-pointer">
+                    <ShieldAlert className="w-4 h-4 text-rose-400 flex-shrink-0" />
+                    <span>Bloquear Números Internacionais (Anti-Bot / Spam)</span>
+                  </label>
+                </div>
+                <p className="text-[11px] text-slate-400 pl-6 leading-relaxed">
+                  Expulsa imediatamente qualquer participante com DDI diferente de +55 (Brasil) que entrar ou enviar mensagens neste grupo. 
+                  <strong className="text-rose-300 block mt-1 font-normal">Nota: A instância precisa ser Administradora do grupo no WhatsApp.</strong>
+                </p>
               </div>
 
               <div className="flex justify-end space-x-3 pt-4 border-t border-white/10">

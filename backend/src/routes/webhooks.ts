@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import axios from 'axios';
 import { query } from '../db';
 import { webhookSecretMiddleware } from '../middleware/webhookSecret';
-import { sendTextMessage } from '../services/evolution';
+import { sendTextMessage, removeGroupParticipant, isInternationalNumber } from '../services/evolution';
 
 const router = Router();
 
@@ -36,6 +36,61 @@ function forwardToEvoCRM(headers: Request['headers'], body: any) {
     });
 }
 
+// Auxiliar para extrair o JID do grupo com múltiplos fallbacks
+function extractGroupJid(data: any, body: any): string {
+  const candidates = [
+    data?.id,
+    data?.groupJid,
+    data?.groupId,
+    data?.chatId,
+    data?.jid,
+    data?.remoteJid,
+    body?.id,
+    body?.groupJid,
+    body?.groupId,
+    body?.chatId,
+    body?.jid,
+  ];
+
+  for (const c of candidates) {
+    if (typeof c === 'string' && (c.includes('@g.us') || c.includes('-group'))) {
+      return c.trim();
+    }
+  }
+
+  // Se nenhum candidato tiver sufixo de grupo explícito, usa o primeiro candidato string válido
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim() && !c.includes('@s.whatsapp.net') && !c.includes('@lid')) {
+      return c.trim().includes('@') ? c.trim() : `${c.trim()}@g.us`;
+    }
+  }
+
+  return '';
+}
+
+// Auxiliar para extrair participantes com múltiplos fallbacks
+function extractParticipants(data: any, body: any): any[] {
+  if (Array.isArray(data?.participants) && data.participants.length > 0) {
+    return data.participants;
+  }
+  if (Array.isArray(data?.participantsData) && data.participantsData.length > 0) {
+    return data.participantsData;
+  }
+  if (Array.isArray(body?.participants) && body.participants.length > 0) {
+    return body.participants;
+  }
+  if (Array.isArray(body?.participantsData) && body.participantsData.length > 0) {
+    return body.participantsData;
+  }
+  if (data?.participant) {
+    return [data.participant];
+  }
+  if (body?.participant) {
+    return [body.participant];
+  }
+  return [];
+}
+
 // Handler principal compartilhado
 async function handleEvolutionWebhook(req: Request, res: Response) {
   try {
@@ -46,51 +101,109 @@ async function handleEvolutionWebhook(req: Request, res: Response) {
     // 1. Repasse assíncrono de forma fire-and-forget para o EvoCRM
     forwardToEvoCRM(req.headers, body);
 
-    const data = body?.data || body;
+    // Unwrapping robusto de body.data (pode vir como objeto ou array na v2)
+    const data = Array.isArray(body?.data) ? body.data[0] : (body?.data || body);
     const action = (data?.action || body?.action || '').toString().toLowerCase();
 
-    // 2. Verificar se é um evento de atualização de participantes do grupo
+    // 2. Proteção Adicional Anti-Spam: Interceptar mensagens postadas por números internacionais em grupos protegidos
+    const isMessageEvent = 
+      eventLower === 'messages.upsert' || 
+      eventLower === 'message.upsert' || 
+      eventLower === 'messages_upsert' ||
+      eventLower === 'message';
+
+    if (isMessageEvent) {
+      const messageData = data?.message || data || {};
+      const key = data?.key || messageData?.key || {};
+      const remoteJid = (key?.remoteJid || data?.remoteJid || '').toString();
+
+      if (remoteJid && (remoteJid.includes('@g.us') || remoteJid.includes('-group'))) {
+        const sender = (key?.participant || data?.participant || data?.from || '').toString();
+        
+        if (sender && isInternationalNumber(sender)) {
+          const cleanSender = sender.split('@')[0].replace(/\D/g, '');
+          const cleanGroupJid = remoteJid.includes('@g.us') ? remoteJid : `${remoteJid}@g.us`;
+          const cleanJidWithoutGUs = remoteJid.replace('@g.us', '').trim();
+
+          const gRes = await query(
+            `SELECT * FROM grupos 
+             WHERE (
+               LOWER(TRIM(jid_whatsapp)) = LOWER(TRIM($1))
+               OR LOWER(TRIM(jid_whatsapp)) = LOWER(TRIM($2))
+               OR LOWER(REPLACE(TRIM(jid_whatsapp), '@g.us', '')) = LOWER(REPLACE(TRIM($3), '@g.us', ''))
+             ) AND ativo = true AND bloquear_internacionais = true`,
+            [remoteJid, cleanGroupJid, cleanJidWithoutGUs]
+          );
+
+          if (gRes.rowCount && gRes.rowCount > 0) {
+            const grupoAlvo = gRes.rows[0];
+            console.warn(`🛡️ [Anti-Internacional] Mensagem de número internacional (+${cleanSender}) detectada no grupo protegido "${grupoAlvo.nome}". Expulsando spammer...`);
+
+            try {
+              await removeGroupParticipant(remoteJid, [sender]);
+              await query(
+                `INSERT INTO logs (tipo_evento, grupo_id, detalhe, status) VALUES ($1, $2, $3, $4)`,
+                [
+                  'seguranca',
+                  grupoAlvo.id,
+                  `🛡️ [Anti-Internacional] Bot/Número internacional (+${cleanSender}) postou mensagem no grupo "${grupoAlvo.nome}" e foi expulso imediatamente!`,
+                  'sucesso',
+                ]
+              );
+            } catch (kErr: any) {
+              console.error(`❌ [Anti-Internacional Error] Falha ao expulsar ${cleanSender}:`, kErr);
+              await query(
+                `INSERT INTO logs (tipo_evento, grupo_id, detalhe, status) VALUES ($1, $2, $3, $4)`,
+                [
+                  'seguranca',
+                  grupoAlvo.id,
+                  `Falha ao expulsar bot internacional (+${cleanSender}) do grupo "${grupoAlvo.nome}": ${kErr.message}. Verifique se o bot tem cargo de administrador no grupo.`,
+                  'erro',
+                ]
+              );
+            }
+
+            return res.status(200).json({ status: 'success', message: 'Spammer internacional expulso com sucesso' });
+          }
+        }
+      }
+
+      return res.status(200).json({ status: 'ignored', reason: 'Mensagem repassada ao EvoCRM' });
+    }
+
+    // 3. Verificar se é evento de atualização de participantes do grupo (entrada/adição)
     const isParticipantUpdate = 
       eventLower === 'group-participants.update' || 
       eventLower === 'group_participants_update' ||
       eventLower.includes('group-participants') ||
       eventLower.includes('group_participants') ||
+      eventLower.includes('groupparticipants') ||
       action === 'add' ||
       action === 'join';
 
     if (!isParticipantUpdate) {
       return res.status(200).json({ 
         status: 'ignored', 
-        reason: 'Evento repassado ao EvoCRM; não aplicável para boas-vindas' 
+        reason: 'Evento repassado ao EvoCRM; não aplicável para entrada em grupo' 
       });
     }
 
-    // Apenas ação de entrada/adição ('add' ou 'join')
-    if (action && action !== 'add' && action !== 'join') {
+    // Apenas ações de entrada ('add', 'join', 'invite', 'enter')
+    const isEntryAction = !action || action === 'add' || action === 'join' || action === 'invite' || action === 'enter';
+    if (!isEntryAction) {
       return res.status(200).json({ 
         status: 'ignored', 
         reason: `Ação "${action}" não é de entrada no grupo` 
       });
     }
 
-    // 3. Extrair groupJid de múltiplos formatos possíveis da Evolution API
-    const groupJid = data?.id || data?.groupJid || data?.jid || body?.id || body?.groupJid || body?.jid;
-
-    // 4. Extrair lista de participantes (suporte a participants e participantsData da v2)
-    let participants: any[] = [];
-    if (Array.isArray(data?.participants) && data.participants.length > 0) {
-      participants = data.participants;
-    } else if (Array.isArray(data?.participantsData) && data.participantsData.length > 0) {
-      participants = data.participantsData;
-    } else if (Array.isArray(body?.participants) && body.participants.length > 0) {
-      participants = body.participants;
-    } else if (Array.isArray(body?.participantsData) && body.participantsData.length > 0) {
-      participants = body.participantsData;
-    }
+    // 4. Extrair groupJid e participantes
+    const groupJid = extractGroupJid(data, body);
+    const participants = extractParticipants(data, body);
 
     if (!groupJid || participants.length === 0) {
       return res.status(400).json({ 
-        error: 'Payload de webhook inválido: JID ou participantes ausentes' 
+        error: 'Payload de webhook incompleto: JID de grupo ou participantes ausentes' 
       });
     }
 
@@ -111,12 +224,23 @@ async function handleEvolutionWebhook(req: Request, res: Response) {
       }
     }
 
-    // 5. Buscar grupo no banco de dados
-    const grupoRes = await query('SELECT * FROM grupos WHERE jid_whatsapp = $1 AND ativo = true', [groupJid]);
+    // 5. Buscar grupo no banco de dados com tolerância a formatos de JID
+    const cleanJidWithoutGUs = groupJid.replace('@g.us', '').trim();
+    const groupJidWithGUs = groupJid.includes('@g.us') ? groupJid : `${groupJid}@g.us`;
+
+    const grupoRes = await query(
+      `SELECT * FROM grupos 
+       WHERE (
+         LOWER(TRIM(jid_whatsapp)) = LOWER(TRIM($1))
+         OR LOWER(TRIM(jid_whatsapp)) = LOWER(TRIM($2))
+         OR LOWER(REPLACE(TRIM(jid_whatsapp), '@g.us', '')) = LOWER(TRIM($3))
+       ) AND ativo = true`,
+      [groupJid, groupJidWithGUs, cleanJidWithoutGUs]
+    );
+
     if (grupoRes.rowCount === 0) {
       console.log(`ℹ️ [Webhook] Grupo ${groupJid} não está cadastrado ou ativo no sistema.`);
       
-      // Registrar log para visibilidade no painel
       try {
         await query(
           `INSERT INTO logs (tipo_evento, detalhe, status) VALUES ($1, $2, $3)`,
@@ -133,18 +257,21 @@ async function handleEvolutionWebhook(req: Request, res: Response) {
 
     const grupo = grupoRes.rows[0];
 
-    // 6. Buscar mensagem(ns) de boas-vindas vinculadas a este grupo
-    // Suporta tanto a tabela de junção boas_vindas_grupos quanto o fallback boas_vindas.grupo_id
+    // 6. Buscar mensagem(ns) de boas-vindas vinculadas a este grupo (ou fallback global)
     const bvRes = await query(
       `SELECT b.*
        FROM boas_vindas b
        LEFT JOIN boas_vindas_grupos bvg ON bvg.boas_vindas_id = b.id
-       WHERE (bvg.grupo_id = $1 OR b.grupo_id = $1) AND b.ativo = true
-       ORDER BY b.id ASC`,
+       WHERE (bvg.grupo_id = $1 OR b.grupo_id = $1 OR b.grupo_id IS NULL) AND b.ativo = true
+       ORDER BY 
+         CASE WHEN bvg.grupo_id = $1 OR b.grupo_id = $1 THEN 0 ELSE 1 END,
+         b.id ASC`,
       [grupo.id]
     );
 
-    if (!bvRes.rowCount || bvRes.rowCount === 0) {
+    const boasVindas = bvRes.rowCount && bvRes.rowCount > 0 ? bvRes.rows[0] : null;
+
+    if (!boasVindas && !grupo.bloquear_internacionais) {
       console.log(`ℹ️ [Webhook] Nenhuma mensagem de boas-vindas ativa para o grupo "${grupo.nome}".`);
       
       try {
@@ -162,23 +289,10 @@ async function handleEvolutionWebhook(req: Request, res: Response) {
       return res.status(200).json({ status: 'ignored', reason: 'Mensagem de boas-vindas não cadastrada ou inativa' });
     }
 
-    if (bvRes.rowCount > 1) {
-      console.warn(`⚠️ [Webhook Warning] Foram encontradas ${bvRes.rowCount} mensagens de boas-vindas ativas para o grupo "${grupo.nome}". Utilizando a primeira (ID: ${bvRes.rows[0].id}).`);
-    }
-
-    const boasVindas = bvRes.rows[0];
-
-    // 7. Processar envio para cada participante
+    // 7. Processar cada participante que entrou
     for (let i = 0; i < participants.length; i++) {
       const item = participants[i];
       try {
-        // Se houver mais de um participante no mesmo evento, aplica delay de 5 a 15 segundos entre envios
-        if (i > 0) {
-          const delayMs = Math.floor(Math.random() * (15000 - 5000 + 1)) + 5000;
-          console.log(`⏳ [Webhook] Aguardando delay de ${(delayMs / 1000).toFixed(1)}s antes de enviar boas-vindas ao participante #${i + 1}...`);
-          await new Promise((resolve) => setTimeout(resolve, delayMs));
-        }
-
         let participantJid = '';
         let pushNameCandidate = '';
 
@@ -191,7 +305,7 @@ async function handleEvolutionWebhook(req: Request, res: Response) {
           participantJid = String(item || '');
         }
 
-        // Se for LID e tiver mapeamento resolvido para número WhatsApp real
+        // Se for LID e houver número real no mapeamento, resolve
         if (participantJid.includes('@lid') && lidToPhoneMap.has(participantJid)) {
           participantJid = lidToPhoneMap.get(participantJid)!;
         }
@@ -201,32 +315,83 @@ async function handleEvolutionWebhook(req: Request, res: Response) {
           continue;
         }
 
-        // Extrair número limpo
-        const rawNumber = participantJid.split('@')[0];
+        const rawNumber = participantJid.split('@')[0].replace(/\D/g, '');
         const pushName = pushNameCandidate || data?.pushName || data?.notify || rawNumber;
-        
-        // Substituir variáveis dinâmicas no template
-        let message = boasVindas.mensagem;
-        message = message.replace(/\{nome\}/g, pushName);
-        message = message.replace(/\{pushName\}/g, pushName);
-        message = message.replace(/\{numero\}/g, rawNumber);
-        message = message.replace(/\{grupo\}/g, grupo.nome);
 
-        // Disparar mensagem de boas-vindas no grupo via Evolution API
-        await sendTextMessage(groupJid, message);
+        // =========================================================================
+        // AÇÃO 1: BLOQUEIO DE NÚMEROS INTERNACIONAIS (ANTI-BOT)
+        // =========================================================================
+        if (grupo.bloquear_internacionais && isInternationalNumber(participantJid)) {
+          console.warn(`🛡️ [Anti-Internacional] Número estrangeiro detectado (+${rawNumber}) no grupo "${grupo.nome}". Expulsando...`);
 
-        // Registrar histórico no log com sucesso
-        await query(
-          `INSERT INTO logs (tipo_evento, grupo_id, detalhe, status) VALUES ($1, $2, $3, $4)`,
-          [
-            'boas_vindas',
-            grupo.id,
-            `Boas-vindas enviada para ${pushName} (${rawNumber}) no grupo "${grupo.nome}"`,
-            'sucesso',
-          ]
-        );
+          try {
+            await removeGroupParticipant(groupJid, [participantJid]);
 
-        console.log(`✅ [Webhook] Mensagem de boas-vindas enviada para ${pushName} (${rawNumber}) no grupo "${grupo.nome}"`);
+            await query(
+              `INSERT INTO logs (tipo_evento, grupo_id, detalhe, status) VALUES ($1, $2, $3, $4)`,
+              [
+                'seguranca',
+                grupo.id,
+                `🛡️ [Anti-Internacional] Bot/Número internacional (+${rawNumber}) expulso automaticamente do grupo "${grupo.nome}" ao entrar.`,
+                'sucesso',
+              ]
+            );
+
+            console.log(`✅ [Anti-Internacional] Bot internacional +${rawNumber} expulso com sucesso do grupo "${grupo.nome}".`);
+          } catch (removeErr: any) {
+            console.error(`❌ [Anti-Internacional Error] Falha ao expulsar ${rawNumber}:`, removeErr);
+            await query(
+              `INSERT INTO logs (tipo_evento, grupo_id, detalhe, status) VALUES ($1, $2, $3, $4)`,
+              [
+                'seguranca',
+                grupo.id,
+                `Falha ao expulsar bot internacional (+${rawNumber}) do grupo "${grupo.nome}": ${removeErr.message}. Certifique-se de que a instância é administradora do grupo no WhatsApp.`,
+                'erro',
+              ]
+            );
+          }
+
+          // NÃO envia mensagem de boas-vindas para o bot expulso
+          continue;
+        }
+
+        // =========================================================================
+        // AÇÃO 2: ENVIO DE BOAS-VINDAS PARA MEMBRO LEGÍTIMO
+        // =========================================================================
+        if (boasVindas) {
+          // Delay de segurança anti-bloqueio se múltiplos participantes entrarem juntos
+          if (i > 0) {
+            const delayMs = Math.floor(Math.random() * (10000 - 4000 + 1)) + 4000;
+            console.log(`⏳ [Webhook] Aguardando ${(delayMs / 1000).toFixed(1)}s antes de recepcionar o próximo participante...`);
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+          }
+
+          // Substituir variáveis dinâmicas no template
+          let message = boasVindas.mensagem;
+          message = message.replace(/\{nome\}/gi, pushName);
+          message = message.replace(/\{pushName\}/gi, pushName);
+          message = message.replace(/\{name\}/gi, pushName);
+          message = message.replace(/\{numero\}/gi, rawNumber);
+          message = message.replace(/\{number\}/gi, rawNumber);
+          message = message.replace(/\{grupo\}/gi, grupo.nome);
+          message = message.replace(/\{group\}/gi, grupo.nome);
+
+          // Disparar mensagem de boas-vindas no grupo via Evolution API
+          await sendTextMessage(groupJid, message, { mentions: [participantJid] });
+
+          // Registrar histórico no log com sucesso
+          await query(
+            `INSERT INTO logs (tipo_evento, grupo_id, detalhe, status) VALUES ($1, $2, $3, $4)`,
+            [
+              'boas_vindas',
+              grupo.id,
+              `Boas-vindas enviada para ${pushName} (${rawNumber}) no grupo "${grupo.nome}"`,
+              'sucesso',
+            ]
+          );
+
+          console.log(`✅ [Webhook] Boas-vindas enviada para ${pushName} (${rawNumber}) no grupo "${grupo.nome}"`);
+        }
       } catch (itemError: any) {
         console.error(`⚠️ [Webhook Error] Falha ao processar participante no grupo "${grupo.nome}":`, itemError);
         try {
@@ -243,14 +408,14 @@ async function handleEvolutionWebhook(req: Request, res: Response) {
       }
     }
 
-    return res.status(200).json({ status: 'success', message: 'Boas-vindas processada(s) com sucesso' });
+    return res.status(200).json({ status: 'success', message: 'Webhook processado com sucesso' });
   } catch (error: any) {
     console.error('❌ [Webhook Error]:', error);
     
     try {
       await query(
         `INSERT INTO logs (tipo_evento, detalhe, status) VALUES ($1, $2, $3)`,
-        ['boas_vindas', `Falha ao processar webhook de boas-vindas: ${error.message}`, 'erro']
+        ['boas_vindas', `Falha ao processar webhook: ${error.message}`, 'erro']
       );
     } catch (_) {}
 
@@ -261,6 +426,8 @@ async function handleEvolutionWebhook(req: Request, res: Response) {
 // Rotas suportadas para máxima compatibilidade com a Evolution API e webhook_by_events
 router.post('/evolution', handleEvolutionWebhook);
 router.post('/evolution/:event', handleEvolutionWebhook);
+router.post('/whatsapp/evolution', handleEvolutionWebhook);
+router.post('/whatsapp/evolution/:event', handleEvolutionWebhook);
 router.post('/:event', handleEvolutionWebhook);
 router.post('/', handleEvolutionWebhook);
 

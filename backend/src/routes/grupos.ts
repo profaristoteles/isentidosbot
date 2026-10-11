@@ -29,7 +29,7 @@ router.get('/', async (req: AuthRequest, res: Response) => {
 
 // POST /api/grupos
 router.post('/', async (req: AuthRequest, res: Response) => {
-  const { nome, jid_whatsapp, ativo } = req.body;
+  const { nome, jid_whatsapp, ativo, bloquear_internacionais } = req.body;
 
   if (!nome || !jid_whatsapp) {
     return res.status(400).json({ error: 'Nome e JID do WhatsApp são obrigatórios.' });
@@ -37,8 +37,13 @@ router.post('/', async (req: AuthRequest, res: Response) => {
 
   try {
     const result = await query(
-      `INSERT INTO grupos (nome, jid_whatsapp, ativo) VALUES ($1, $2, $3) RETURNING *`,
-      [nome.trim(), jid_whatsapp.trim(), ativo !== undefined ? ativo : true]
+      `INSERT INTO grupos (nome, jid_whatsapp, ativo, bloquear_internacionais) VALUES ($1, $2, $3, $4) RETURNING *`,
+      [
+        nome.trim(),
+        jid_whatsapp.trim(),
+        ativo !== undefined ? ativo : true,
+        bloquear_internacionais !== undefined ? Boolean(bloquear_internacionais) : false,
+      ]
     );
 
     return res.status(201).json(result.rows[0]);
@@ -54,12 +59,23 @@ router.post('/', async (req: AuthRequest, res: Response) => {
 // PUT /api/grupos/:id
 router.put('/:id', async (req: AuthRequest, res: Response) => {
   const { id } = req.params;
-  const { nome, jid_whatsapp, ativo } = req.body;
+  const { nome, jid_whatsapp, ativo, bloquear_internacionais } = req.body;
 
   try {
     const result = await query(
-      `UPDATE grupos SET nome = $1, jid_whatsapp = $2, ativo = $3 WHERE id = $4 RETURNING *`,
-      [nome.trim(), jid_whatsapp.trim(), ativo, id]
+      `UPDATE grupos 
+       SET nome = $1, 
+           jid_whatsapp = $2, 
+           ativo = $3,
+           bloquear_internacionais = COALESCE($4, bloquear_internacionais)
+       WHERE id = $5 RETURNING *`,
+      [
+        nome.trim(),
+        jid_whatsapp.trim(),
+        ativo !== undefined ? ativo : true,
+        bloquear_internacionais !== undefined ? Boolean(bloquear_internacionais) : null,
+        id,
+      ]
     );
 
     if (result.rowCount === 0) {

@@ -123,6 +123,9 @@ export async function initDb() {
     await runStep('Adicionar coluna lote_id em agendamentos', 'ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS lote_id VARCHAR(50);');
     await runStep('Criar índice idx_agendamentos_lote_id', 'CREATE INDEX IF NOT EXISTS idx_agendamentos_lote_id ON agendamentos (lote_id);');
 
+    // 7. Migrações de Segurança Anti-Spam / Anti-Bots Internacionais
+    await runStep('Adicionar coluna bloquear_internacionais em grupos', 'ALTER TABLE grupos ADD COLUMN IF NOT EXISTS bloquear_internacionais BOOLEAN DEFAULT false;');
+
     console.log('✅ Todas as tabelas, migrações e índices foram verificados e sincronizados com sucesso.');
 
     // Criar Usuário Admin Padrão se não existir

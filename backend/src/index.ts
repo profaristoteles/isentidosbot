@@ -50,6 +50,8 @@ app.use('/api/agendamentos', agendamentosRoutes);
 app.use('/api/integracoes', integracoesRoutes);
 app.use('/api/logs', logsRoutes);
 app.use('/api/webhooks', webhooksRoutes);
+app.use('/webhooks', webhooksRoutes);
+app.use('/webhook', webhooksRoutes);
 
 // Endpoint de Estatísticas do Dashboard
 app.get('/api/dashboard/stats', authMiddleware, async (req: AuthRequest, res) => {

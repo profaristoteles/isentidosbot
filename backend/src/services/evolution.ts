@@ -16,15 +16,44 @@ const getEvolutionConfig = () => {
   };
 };
 
-export async function sendTextMessage(jid: string, text: string) {
+export function isInternationalNumber(jidOrPhone: string): boolean {
+  if (!jidOrPhone) return false;
+  // Remove sufixos como @s.whatsapp.net, @c.us, @lid e caracteres não numéricos
+  const clean = jidOrPhone.split('@')[0].replace(/\D/g, '');
+  if (!clean) return false;
+
+  // Números do Brasil iniciam com DDI 55 (55 + DDD de 2 dígitos + 8 ou 9 dígitos = 12 ou 13 dígitos)
+  if (clean.startsWith('55') && clean.length >= 10 && clean.length <= 14) {
+    return false; // É brasileiro (+55)
+  }
+
+  // Se não começa com 55, é número estrangeiro/internacional
+  return true;
+}
+
+export async function sendTextMessage(
+  jid: string,
+  text: string,
+  options?: { delay?: number; mentions?: string[] }
+) {
   const { baseURL, instance, headers } = getEvolutionConfig();
   const url = `${baseURL}/message/sendText/${instance}`;
 
-  const payload = {
+  const payload: any = {
     number: jid,
     text: text,
-    delay: 1200,
+    delay: options?.delay ?? 1200,
+    textMessage: {
+      text: text,
+    },
   };
+
+  if (options?.mentions && options.mentions.length > 0) {
+    payload.mentioned = options.mentions;
+    payload.options = {
+      mentions: options.mentions,
+    };
+  }
 
   console.log(`🚀 [Evolution API Call] Disparando POST em ${url} | Instância: "${instance}"`);
 
@@ -35,6 +64,44 @@ export async function sendTextMessage(jid: string, text: string) {
     const detail = error?.response?.data?.message || error?.response?.data || error.message;
     console.error(`❌ Erro ao enviar mensagem para ${jid} via Evolution API:`, detail);
     throw new Error(`Evolution API (${url}): ${typeof detail === 'object' ? JSON.stringify(detail) : detail}`);
+  }
+}
+
+export async function removeGroupParticipant(groupJid: string, participants: string[]) {
+  const { baseURL, instance, headers } = getEvolutionConfig();
+  const cleanGroupJid = groupJid.includes('@g.us') ? groupJid : `${groupJid}@g.us`;
+  const url = `${baseURL}/group/updateParticipant/${instance}?groupJid=${encodeURIComponent(cleanGroupJid)}`;
+
+  const cleanNumbers = participants
+    .map((p) => p.split('@')[0].replace(/\D/g, ''))
+    .filter(Boolean);
+
+  if (cleanNumbers.length === 0) {
+    console.warn('⚠️ [removeGroupParticipant] Nenhum participante válido informado para remoção.');
+    return;
+  }
+
+  const payload = {
+    action: 'remove',
+    participants: cleanNumbers,
+    groupJid: cleanGroupJid,
+  };
+
+  console.log(`🛡️ [Evolution API Call] Removendo participante(s) do grupo ${cleanGroupJid}:`, cleanNumbers);
+
+  try {
+    const response = await axios.post(url, payload, { headers, timeout: 20000 });
+    return response.data;
+  } catch (error: any) {
+    try {
+      const fallbackUrl = `${baseURL}/group/updateParticipant/${instance}`;
+      const fallbackResp = await axios.post(fallbackUrl, payload, { headers, timeout: 20000 });
+      return fallbackResp.data;
+    } catch (err2: any) {
+      const detail = error?.response?.data?.message || error?.response?.data || error.message;
+      console.error(`❌ Erro ao remover participante(s) do grupo ${cleanGroupJid}:`, detail);
+      throw new Error(`Evolution API updateParticipant remove: ${typeof detail === 'object' ? JSON.stringify(detail) : detail}`);
+    }
   }
 }
 

@@ -2,14 +2,14 @@
 
 import { useState, useEffect } from 'react';
 import api from '../../lib/api';
-import { MessageSquareHeart, Plus, Users, Edit2, Trash2, Save, Sparkles, Check, Info, X } from 'lucide-react';
+import { MessageSquareHeart, Plus, Users, Edit2, Trash2, Save, Sparkles, Check, Info, X, Send, AlertCircle } from 'lucide-react';
 
 export default function BoasVindasPage() {
   const [boasVindas, setBoasVindas] = useState<any[]>([]);
   const [grupos, setGrupos] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Modal State
+  // Modal State de Edição / Criação
   const [modalOpen, setModalOpen] = useState(false);
   const [editingBv, setEditingBv] = useState<any | null>(null);
   const [grupoIds, setGrupoIds] = useState<number[]>([]);
@@ -17,6 +17,13 @@ export default function BoasVindasPage() {
   const [ativo, setAtivo] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+
+  // Modal State de Teste de Envio ao Vivo
+  const [testModalOpen, setTestModalOpen] = useState(false);
+  const [testingBv, setTestingBv] = useState<any | null>(null);
+  const [testGrupoId, setTestGrupoId] = useState<number | null>(null);
+  const [sendingTest, setSendingTest] = useState(false);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
   const loadData = async () => {
     setLoading(true);
@@ -55,6 +62,46 @@ export default function BoasVindasPage() {
     }
     setSavedSuccess(false);
     setModalOpen(true);
+  };
+
+  const handleOpenTestModal = (bv: any) => {
+    setTestingBv(bv);
+    const defaultGid = (bv.grupos && bv.grupos.length > 0)
+      ? bv.grupos[0].id
+      : (grupos.length > 0 ? grupos[0].id : null);
+    setTestGrupoId(defaultGid);
+    setTestResult(null);
+    setTestModalOpen(true);
+  };
+
+  const handleSendTest = async () => {
+    if (!testGrupoId || !testingBv) {
+      alert('Selecione um grupo para o envio de teste.');
+      return;
+    }
+
+    setSendingTest(true);
+    setTestResult(null);
+
+    try {
+      const res = await api.post('/boas-vindas/test', {
+        grupo_id: testGrupoId,
+        mensagem: testingBv.mensagem,
+      });
+
+      setTestResult({
+        success: true,
+        message: res.data.message || 'Mensagem de teste enviada com sucesso ao grupo!',
+      });
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || err?.message || 'Falha ao enviar mensagem de teste via Evolution API.';
+      setTestResult({
+        success: false,
+        message: msg,
+      });
+    } finally {
+      setSendingTest(false);
+    }
   };
 
   const insertVariable = (variable: string) => {
@@ -116,10 +163,13 @@ export default function BoasVindasPage() {
   // Preview dinâmico com substituição das variáveis
   const firstSelectedGrupo = grupos.find((g) => grupoIds.includes(g.id));
   const previewText = mensagem
-    .replace(/\{nome\}/g, 'João Silva')
-    .replace(/\{pushName\}/g, 'João Silva')
-    .replace(/\{numero\}/g, '85999998888')
-    .replace(/\{grupo\}/g, firstSelectedGrupo?.nome || 'Alunos ISP');
+    .replace(/\{nome\}/gi, 'João Silva')
+    .replace(/\{pushName\}/gi, 'João Silva')
+    .replace(/\{name\}/gi, 'João Silva')
+    .replace(/\{numero\}/gi, '5585999998888')
+    .replace(/\{number\}/gi, '5585999998888')
+    .replace(/\{grupo\}/gi, firstSelectedGrupo?.nome || 'Alunos ISP')
+    .replace(/\{group\}/gi, firstSelectedGrupo?.nome || 'Alunos ISP');
 
   return (
     <div className="space-y-6">
@@ -131,7 +181,7 @@ export default function BoasVindasPage() {
             <span>Mensagens de Boas-Vindas</span>
           </h1>
           <p className="text-sm text-slate-400">
-            Configure recepção automática enviada aos novos membros via Webhook com suporte a múltiplos grupos
+            Configure recepção automática enviada aos novos membros via Webhook e teste em tempo real no WhatsApp
           </p>
         </div>
 
@@ -209,23 +259,34 @@ export default function BoasVindasPage() {
               </div>
 
               {/* Actions Footer */}
-              <div className="flex items-center justify-end space-x-2 pt-3 border-t border-white/5">
+              <div className="flex items-center justify-between pt-3 border-t border-white/5">
                 <button
-                  onClick={() => handleOpenModal(bv)}
-                  className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-sky-500/20 text-slate-300 hover:text-sky-400 text-xs font-medium transition-colors"
-                  title="Editar Mensagem"
+                  onClick={() => handleOpenTestModal(bv)}
+                  className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/20 text-xs font-medium transition-colors"
+                  title="Enviar mensagem de teste diretamente no grupo no WhatsApp"
                 >
-                  <Edit2 className="w-3.5 h-3.5" />
-                  <span>Editar</span>
+                  <Send className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Testar Envio</span>
                 </button>
-                <button
-                  onClick={() => handleDelete(bv.id)}
-                  className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-400 text-xs font-medium transition-colors"
-                  title="Excluir Mensagem"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Excluir</span>
-                </button>
+
+                <div className="flex items-center space-x-2">
+                  <button
+                    onClick={() => handleOpenModal(bv)}
+                    className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-sky-500/20 text-slate-300 hover:text-sky-400 text-xs font-medium transition-colors"
+                    title="Editar Mensagem"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    <span>Editar</span>
+                  </button>
+                  <button
+                    onClick={() => handleDelete(bv.id)}
+                    className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-400 text-xs font-medium transition-colors"
+                    title="Excluir Mensagem"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Excluir</span>
+                  </button>
+                </div>
               </div>
             </div>
           ))
@@ -394,6 +455,94 @@ export default function BoasVindasPage() {
                   </span>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Test Modal: Disparo ao Vivo de Boas-Vindas */}
+      {testModalOpen && testingBv && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg glass-panel p-6 rounded-2xl border border-white/10 space-y-5">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <h2 className="text-base font-bold text-white flex items-center space-x-2">
+                <Send className="w-5 h-5 text-emerald-400" />
+                <span>Testar Mensagem no WhatsApp</span>
+              </h2>
+              <button
+                onClick={() => setTestModalOpen(false)}
+                className="p-1 rounded-lg bg-white/5 text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5 uppercase tracking-wider">
+                  Selecione o Grupo de Destino
+                </label>
+                <select
+                  value={testGrupoId || ''}
+                  onChange={(e) => setTestGrupoId(Number(e.target.value))}
+                  className="w-full glass-input px-3.5 py-2.5 rounded-xl text-xs text-white"
+                >
+                  {grupos.map((g) => (
+                    <option key={g.id} value={g.id} className="bg-slate-900 text-white">
+                      {g.nome} ({g.jid_whatsapp})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1 uppercase tracking-wider">
+                  Prévia da Mensagem Enviada
+                </label>
+                <div className="p-3 rounded-xl bg-white/5 border border-white/10 text-slate-300 whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto font-sans">
+                  {testingBv.mensagem
+                    .replace(/\{nome\}/gi, 'Membro Exemplo')
+                    .replace(/\{pushName\}/gi, 'Membro Exemplo')
+                    .replace(/\{numero\}/gi, '5585999998888')
+                    .replace(/\{grupo\}/gi, grupos.find((g) => g.id === testGrupoId)?.nome || 'Grupo')}
+                </div>
+              </div>
+
+              {testResult && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs flex items-start space-x-2.5 ${
+                    testResult.success
+                      ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                      : 'bg-rose-500/10 border-rose-500/20 text-rose-300'
+                  }`}
+                >
+                  {testResult.success ? (
+                    <Check className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+                  )}
+                  <span className="leading-relaxed">{testResult.message}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end space-x-3 pt-3 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setTestModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-slate-300 font-semibold"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                onClick={handleSendTest}
+                disabled={sendingTest || !testGrupoId}
+                className="flex items-center space-x-2 px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-semibold text-xs shadow-lg shadow-emerald-500/25 transition-all disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{sendingTest ? 'Enviando ao WhatsApp...' : 'Disparar Teste Agora'}</span>
+              </button>
             </div>
           </div>
         </div>

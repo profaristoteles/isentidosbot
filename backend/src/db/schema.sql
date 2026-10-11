@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS grupos (
     nome VARCHAR(255) NOT NULL,
     jid_whatsapp VARCHAR(255) UNIQUE NOT NULL,
     ativo BOOLEAN DEFAULT true,
+    bloquear_internacionais BOOLEAN DEFAULT false,
     criado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
