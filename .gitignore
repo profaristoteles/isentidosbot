@@ -5,6 +5,7 @@ frontend/node_modules/
 
 # Production builds
 backend/dist/
+backend/dist-test/
 frontend/.next/
 frontend/out/
 

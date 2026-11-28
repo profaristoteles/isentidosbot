@@ -2,6 +2,11 @@ import cron from 'node-cron';
 import Parser from 'rss-parser';
 import { query } from '../db';
 import { sendMediaMessage, sendTextMessage } from './evolution';
+import {
+  syncRssQueueForIntegration,
+  processRssDripForIntegration,
+  recoverAllStaleRssDrips,
+} from './rssRepeatQueue';
 
 const parser = new Parser({
   headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) InstitutoSentidosBot/1.0' },
@@ -46,6 +51,7 @@ function getFortalezaComponents(date: Date = new Date()) {
 // Controle de concorrência para evitar sobreposição de execuções do cron (Race Condition)
 let isProcessingScheduled = false;
 let isProcessingRecurring = false;
+let isProcessingDrip = false;
 
 /**
  * 1. Cron de Agendamento de Arquivos e Mensagens Únicas (Roda a cada minuto)
@@ -467,9 +473,15 @@ export async function checkYouTubeIntegration(integ: any) {
 }
 
 /**
- * Checagem de Feed RSS de Blog (isentidos.com.br, isppreparatorios.com.br)
+ * Checagem de Feed RSS de Blog (isentidos.com.br, isppreparatorios.com.br, rss.isentidos.com.br)
  */
 export async function checkBlogIntegration(integ: any) {
+  // Quando "Repetir quando a fila acabar" está ativo, todo o fluxo usa a fila de gotejamento
+  // com leitura completa do feed, GUID/URL, histórico por grupo e respeito à taxa configurada.
+  if (integ.repetir_quando_fila_acabar) {
+    return syncRssQueueForIntegration(integ);
+  }
+
   let feedUrl = integ.url_referencia.trim();
   if (!feedUrl.endsWith('/feed') && !feedUrl.endsWith('/rss') && !feedUrl.endsWith('.xml')) {
     feedUrl = feedUrl.replace(/\/$/, '') + '/feed';
@@ -523,6 +535,23 @@ export async function checkBlogIntegration(integ: any) {
  * Em vez de enviar imediatamente, grava com status 'pendente' ordenados por data de publicação original (mais antigo primeiro).
  */
 export async function runBackfillForIntegration(integ: any) {
+  if (integ.tipo === 'blog' && integ.repetir_quando_fila_acabar) {
+    const syncRes = await syncRssQueueForIntegration(integ);
+    if (!syncRes.ok) {
+      throw new Error(syncRes.error || 'Falha ao consultar feed RSS durante backfill');
+    }
+    await query(
+      `INSERT INTO logs (tipo_evento, grupo_id, detalhe, status) VALUES ($1, $2, $3, $4)`,
+      [
+        'gotejamento',
+        null,
+        `Backfill RSS executado para integração #${integ.id} (${integ.tipo}): ${syncRes.itensAdicionados} item(ns) adicionado(s), ${syncRes.itensRemovidos} pausado(s)/removido(s).`,
+        'sucesso',
+      ]
+    );
+    return { itensAdicionados: syncRes.itensAdicionados };
+  }
+
   let targetFeedUrl = integ.url_referencia.trim();
 
   if (integ.tipo === 'instagram') {
@@ -605,6 +634,13 @@ export async function runBackfillForIntegration(integ: any) {
  * Roda diariamente às 09:00 (America/Fortaleza) e processa os N itens mais antigos com status 'pendente'
  */
 export async function processContentDrip() {
+  if (isProcessingDrip) {
+    console.log('⏳ [DRIP] Processamento de gotejamento já está em andamento. Pulando execução simultânea...');
+    return;
+  }
+
+  isProcessingDrip = true;
+
   try {
     const now = new Date();
     const dayOfWeekStr = new Intl.DateTimeFormat('en-US', { timeZone: FORTALEZA_TZ, weekday: 'short' }).format(now);
@@ -618,6 +654,12 @@ export async function processContentDrip() {
 
     for (const integ of integracoesRes.rows) {
       try {
+        // Fluxo dedicado para integrações RSS com "Repetir quando a fila acabar" ativado
+        if (integ.tipo === 'blog' && integ.repetir_quando_fila_acabar) {
+          await processRssDripForIntegration(integ);
+          continue;
+        }
+
         const periodo = integ.gotejamento_periodo || 'dia';
         const quantidade = integ.gotejamento_quantidade || 1;
 
@@ -698,6 +740,8 @@ export async function processContentDrip() {
     }
   } catch (error) {
     console.error('❌ [DRIP Error] Erro no processamento de gotejamento:', error);
+  } finally {
+    isProcessingDrip = false;
   }
 }
 
@@ -706,6 +750,11 @@ export async function processContentDrip() {
  */
 export function initCronJobs() {
   console.log(`⏰ Inicializando agendadores de tarefas (Fuso: ${FORTALEZA_TZ})...`);
+
+  // Ao iniciar o processo, marcar eventuais envios interrompidos de fila RSS como 'incerto' para revisão
+  recoverAllStaleRssDrips().catch((err) => {
+    console.error('⚠️ [DRIP Recovery] Erro ao recuperar envios RSS interrompidos:', err?.message || err);
+  });
 
   // Disparo de mensagens e mídias a cada 1 minuto (Únicos e Recorrentes)
   cron.schedule('* * * * *', () => {

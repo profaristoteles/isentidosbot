@@ -7,6 +7,26 @@ const router = Router();
 
 router.use(authMiddleware);
 
+// Helper para validar e normalizar parâmetros de repetição RSS
+function parseRepeatConfig(
+  tipo: string,
+  repetirQuandoFilaAcabarRaw: unknown,
+  repetirIntervaloDiasRaw: unknown
+): { ok: true; repetirQuandoFilaAcabar: boolean; repetirIntervaloDias: number } | { ok: false; error: string } {
+  const repetirQuandoFilaAcabar = tipo === 'blog' ? Boolean(repetirQuandoFilaAcabarRaw) : false;
+
+  let repetirIntervaloDias = 30;
+  if (repetirIntervaloDiasRaw !== undefined && repetirIntervaloDiasRaw !== null && repetirIntervaloDiasRaw !== '') {
+    const parsed = Number(repetirIntervaloDiasRaw);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      return { ok: false, error: 'O intervalo mínimo entre repetições deve ser um número inteiro maior ou igual a 1 dia.' };
+    }
+    repetirIntervaloDias = parsed;
+  }
+
+  return { ok: true, repetirQuandoFilaAcabar, repetirIntervaloDias };
+}
+
 // GET /api/integracoes
 router.get('/', async (req: AuthRequest, res: Response) => {
   try {
@@ -23,7 +43,8 @@ router.get('/', async (req: AuthRequest, res: Response) => {
                 FROM integracao_grupos ig
                 WHERE ig.integracao_id = i.id), ARRAY[]::integer[]
              ) as grupo_ids,
-             COALESCE((SELECT COUNT(*) FROM fila_conteudo f WHERE f.integracao_id = i.id AND f.status = 'pendente'), 0)::int as itens_pendentes
+             COALESCE((SELECT COUNT(*) FROM fila_conteudo f WHERE f.integracao_id = i.id AND f.status = 'pendente'), 0)::int as itens_pendentes,
+             COALESCE((SELECT COUNT(*) FROM integracao_item_grupo_historico h WHERE h.integracao_id = i.id AND h.revisao_pendente = true), 0)::int as itens_revisao
       FROM integracoes i
       ORDER BY i.criado_em DESC
     `);
@@ -36,7 +57,18 @@ router.get('/', async (req: AuthRequest, res: Response) => {
 
 // POST /api/integracoes
 router.post('/', async (req: AuthRequest, res: Response) => {
-  const { grupo_ids, grupo_id, tipo, url_referencia, intervalo_minutos, ativo, gotejamento_quantidade, gotejamento_periodo } = req.body;
+  const {
+    grupo_ids,
+    grupo_id,
+    tipo,
+    url_referencia,
+    intervalo_minutos,
+    ativo,
+    gotejamento_quantidade,
+    gotejamento_periodo,
+    repetir_quando_fila_acabar,
+    repetir_intervalo_dias,
+  } = req.body;
 
   let targetGrupoIds: number[] = [];
   if (Array.isArray(grupo_ids)) {
@@ -53,11 +85,20 @@ router.post('/', async (req: AuthRequest, res: Response) => {
     return res.status(400).json({ error: 'Tipo inválido. Deve ser youtube, instagram ou blog.' });
   }
 
+  const repeatCfg = parseRepeatConfig(tipo, repetir_quando_fila_acabar, repetir_intervalo_dias);
+  if (!repeatCfg.ok) {
+    return res.status(400).json({ error: repeatCfg.error });
+  }
+
   try {
     const primaryGrupoId = targetGrupoIds[0];
     const result = await query(
-      `INSERT INTO integracoes (grupo_id, tipo, url_referencia, intervalo_minutos, ativo, gotejamento_quantidade, gotejamento_periodo)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO integracoes (
+         grupo_id, tipo, url_referencia, intervalo_minutos, ativo,
+         gotejamento_quantidade, gotejamento_periodo,
+         repetir_quando_fila_acabar, repetir_intervalo_dias
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        RETURNING *`,
       [
         primaryGrupoId,
@@ -67,6 +108,8 @@ router.post('/', async (req: AuthRequest, res: Response) => {
         ativo !== undefined ? ativo : true,
         gotejamento_quantidade || 1,
         gotejamento_periodo || 'dia',
+        repeatCfg.repetirQuandoFilaAcabar,
+        repeatCfg.repetirIntervaloDias,
       ]
     );
 
@@ -90,7 +133,18 @@ router.post('/', async (req: AuthRequest, res: Response) => {
 // PUT /api/integracoes/:id
 router.put('/:id', async (req: AuthRequest, res: Response) => {
   const { id } = req.params;
-  const { grupo_ids, grupo_id, tipo, url_referencia, intervalo_minutos, ativo, gotejamento_quantidade, gotejamento_periodo } = req.body;
+  const {
+    grupo_ids,
+    grupo_id,
+    tipo,
+    url_referencia,
+    intervalo_minutos,
+    ativo,
+    gotejamento_quantidade,
+    gotejamento_periodo,
+    repetir_quando_fila_acabar,
+    repetir_intervalo_dias,
+  } = req.body;
 
   let targetGrupoIds: number[] = [];
   if (Array.isArray(grupo_ids)) {
@@ -103,13 +157,23 @@ router.put('/:id', async (req: AuthRequest, res: Response) => {
     return res.status(400).json({ error: 'Ao menos um grupo, tipo e URL de referência são obrigatórios.' });
   }
 
+  if (!['youtube', 'instagram', 'blog'].includes(tipo)) {
+    return res.status(400).json({ error: 'Tipo inválido. Deve ser youtube, instagram ou blog.' });
+  }
+
+  const repeatCfg = parseRepeatConfig(tipo, repetir_quando_fila_acabar, repetir_intervalo_dias);
+  if (!repeatCfg.ok) {
+    return res.status(400).json({ error: repeatCfg.error });
+  }
+
   try {
     const primaryGrupoId = targetGrupoIds[0];
     const result = await query(
       `UPDATE integracoes 
        SET grupo_id = $1, tipo = $2, url_referencia = $3, intervalo_minutos = $4, ativo = $5,
-           gotejamento_quantidade = $6, gotejamento_periodo = $7
-       WHERE id = $8 RETURNING *`,
+           gotejamento_quantidade = $6, gotejamento_periodo = $7,
+           repetir_quando_fila_acabar = $8, repetir_intervalo_dias = $9
+       WHERE id = $10 RETURNING *`,
       [
         primaryGrupoId,
         tipo,
@@ -118,12 +182,25 @@ router.put('/:id', async (req: AuthRequest, res: Response) => {
         ativo,
         gotejamento_quantidade || 1,
         gotejamento_periodo || 'dia',
+        repeatCfg.repetirQuandoFilaAcabar,
+        repeatCfg.repetirIntervaloDias,
         id,
       ]
     );
 
     if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Integração não encontrada.' });
+    }
+
+    // Se a repetição foi desativada, cancelar apenas itens pendentes marcados como repetição
+    if (!repeatCfg.repetirQuandoFilaAcabar) {
+      await query(
+        `UPDATE fila_conteudo
+         SET status = 'cancelado',
+             motivo_status = 'Repetição desativada na integração'
+         WHERE integracao_id = $1 AND status = 'pendente' AND eh_repeticao = true`,
+        [id]
+      );
     }
 
     // Sincronizar tabela de junção integracao_grupos
@@ -139,6 +216,26 @@ router.put('/:id', async (req: AuthRequest, res: Response) => {
   } catch (error: any) {
     console.error('Erro ao atualizar integração:', error);
     return res.status(500).json({ error: 'Erro ao atualizar integração.' });
+  }
+});
+
+// GET /api/integracoes/:id/historico (Histórico por grupo e itens em revisão)
+router.get('/:id/historico', async (req: AuthRequest, res: Response) => {
+  const { id } = req.params;
+  try {
+    const result = await query(
+      `SELECT h.*, g.nome as grupo_nome
+       FROM integracao_item_grupo_historico h
+       JOIN grupos g ON h.grupo_id = g.id
+       WHERE h.integracao_id = $1
+       ORDER BY h.revisao_pendente DESC, h.ultima_tentativa_em DESC
+       LIMIT 200`,
+      [id]
+    );
+    return res.json(result.rows);
+  } catch (error: any) {
+    console.error(`Erro ao buscar histórico da integração #${id}:`, error);
+    return res.status(500).json({ error: 'Erro ao buscar histórico da integração.' });
   }
 });
 
@@ -199,7 +296,16 @@ router.post('/:id/testar', async (req: AuthRequest, res: Response) => {
     } else if (integ.tipo === 'youtube') {
       await checkYouTubeIntegration(integ);
     } else if (integ.tipo === 'blog') {
-      await checkBlogIntegration(integ);
+      const syncRes = await checkBlogIntegration(integ);
+      if (integ.repetir_quando_fila_acabar && syncRes && typeof syncRes === 'object') {
+        if (!syncRes.ok) {
+          return res.status(502).json({ error: `Falha ao consultar RSS: ${syncRes.error}` });
+        }
+        return res.json({
+          message: `Checagem RSS concluída! ${syncRes.itensAdicionados} item(ns) adicionado(s) à fila de gotejamento (${syncRes.itensRemovidos} pausado(s)/removido(s)).`,
+          ...syncRes,
+        });
+      }
     }
 
     return res.json({ message: `Checagem da integração de ${integ.tipo} realizada com sucesso para todos os grupos vinculados.` });

@@ -94,6 +94,7 @@ export default function LogsPage() {
             <option value="youtube" className="bg-slate-900 text-white">YouTube</option>
             <option value="instagram" className="bg-slate-900 text-white">Instagram</option>
             <option value="blog" className="bg-slate-900 text-white">Blog RSS</option>
+            <option value="gotejamento" className="bg-slate-900 text-white">Gotejamento (Fila RSS)</option>
           </select>
         </div>
 
@@ -105,6 +106,7 @@ export default function LogsPage() {
           >
             <option value="" className="bg-slate-900 text-white">Todos os Status</option>
             <option value="sucesso" className="bg-slate-900 text-white">Sucesso</option>
+            <option value="revisao" className="bg-slate-900 text-white">Revisão</option>
             <option value="erro" className="bg-slate-900 text-white">Erro</option>
           </select>
         </div>
@@ -159,6 +161,11 @@ export default function LogsPage() {
                         <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs font-medium flex items-center space-x-1 w-fit">
                           <CheckCircle2 className="w-3 h-3" />
                           <span>Sucesso</span>
+                        </span>
+                      ) : log.status === 'revisao' ? (
+                        <span className="px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 text-xs font-medium flex items-center space-x-1 w-fit">
+                          <AlertCircle className="w-3 h-3" />
+                          <span>Revisão</span>
                         </span>
                       ) : (
                         <span className="px-2.5 py-1 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20 text-xs font-medium flex items-center space-x-1 w-fit">

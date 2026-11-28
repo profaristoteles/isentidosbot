@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import api from '../../lib/api';
-import { Share2, Plus, Youtube, Instagram, Rss, Play, Trash2, Edit2, RefreshCw, Layers, Clock, Users } from 'lucide-react';
+import { Share2, Plus, Youtube, Instagram, Rss, Play, Trash2, Edit2, RefreshCw, Layers, Clock, Users, Repeat, AlertTriangle } from 'lucide-react';
 
 export default function IntegracoesPage() {
   const [integracoes, setIntegracoes] = useState<any[]>([]);
@@ -19,6 +19,8 @@ export default function IntegracoesPage() {
   const [intervaloMinutos, setIntervaloMinutos] = useState(15);
   const [gotejamentoQuantidade, setGotejamentoQuantidade] = useState(1);
   const [gotejamentoPeriodo, setGotejamentoPeriodo] = useState<'dia' | 'semana'>('dia');
+  const [repetirQuandoFilaAcabar, setRepetirQuandoFilaAcabar] = useState(false);
+  const [repetirIntervaloDias, setRepetirIntervaloDias] = useState(30);
   const [ativo, setAtivo] = useState(true);
 
   const loadData = async () => {
@@ -53,6 +55,8 @@ export default function IntegracoesPage() {
       setIntervaloMinutos(integ.intervalo_minutos || 15);
       setGotejamentoQuantidade(integ.gotejamento_quantidade || 1);
       setGotejamentoPeriodo(integ.gotejamento_periodo || 'dia');
+      setRepetirQuandoFilaAcabar(Boolean(integ.repetir_quando_fila_acabar));
+      setRepetirIntervaloDias(Number(integ.repetir_intervalo_dias) || 30);
       setAtivo(integ.ativo);
     } else {
       setEditingInteg(null);
@@ -62,6 +66,8 @@ export default function IntegracoesPage() {
       setIntervaloMinutos(15);
       setGotejamentoQuantidade(1);
       setGotejamentoPeriodo('dia');
+      setRepetirQuandoFilaAcabar(false);
+      setRepetirIntervaloDias(30);
       setAtivo(true);
     }
     setModalOpen(true);
@@ -75,27 +81,23 @@ export default function IntegracoesPage() {
     }
     if (!urlReferencia) return;
 
+    const payload = {
+      grupo_ids: grupoIds,
+      tipo,
+      url_referencia: urlReferencia,
+      intervalo_minutos: intervaloMinutos,
+      gotejamento_quantidade: Number(gotejamentoQuantidade) || 1,
+      gotejamento_periodo: gotejamentoPeriodo,
+      repetir_quando_fila_acabar: tipo === 'blog' ? repetirQuandoFilaAcabar : false,
+      repetir_intervalo_dias: Math.max(1, Number(repetirIntervaloDias) || 30),
+      ativo,
+    };
+
     try {
       if (editingInteg) {
-        await api.put(`/integracoes/${editingInteg.id}`, {
-          grupo_ids: grupoIds,
-          tipo,
-          url_referencia: urlReferencia,
-          intervalo_minutos: intervaloMinutos,
-          gotejamento_quantidade: Number(gotejamentoQuantidade) || 1,
-          gotejamento_periodo: gotejamentoPeriodo,
-          ativo,
-        });
+        await api.put(`/integracoes/${editingInteg.id}`, payload);
       } else {
-        await api.post('/integracoes', {
-          grupo_ids: grupoIds,
-          tipo,
-          url_referencia: urlReferencia,
-          intervalo_minutos: intervaloMinutos,
-          gotejamento_quantidade: Number(gotejamentoQuantidade) || 1,
-          gotejamento_periodo: gotejamentoPeriodo,
-          ativo,
-        });
+        await api.post('/integracoes', payload);
       }
       setModalOpen(false);
       loadData();
@@ -232,6 +234,20 @@ export default function IntegracoesPage() {
                       <Clock className="w-3.5 h-3.5" />
                       <span>{item.gotejamento_quantidade || 1} por {item.gotejamento_periodo || 'dia'}</span>
                     </div>
+
+                    {item.repetir_quando_fila_acabar && (
+                      <div className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 font-medium text-[11px]">
+                        <Repeat className="w-3.5 h-3.5" />
+                        <span>Repetir a cada {item.repetir_intervalo_dias || 30} dias</span>
+                      </div>
+                    )}
+
+                    {Number(item.itens_revisao || 0) > 0 && (
+                      <div className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-300 font-medium text-[11px]">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>{item.itens_revisao} para revisão</span>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -281,7 +297,7 @@ export default function IntegracoesPage() {
       {/* Integration Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md glass-panel p-6 rounded-2xl border border-white/10 space-y-4">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto glass-panel p-6 rounded-2xl border border-white/10 space-y-4">
             <h2 className="text-lg font-bold text-white">
               {editingInteg ? 'Editar Integração & Múltiplos Grupos' : 'Nova Integração de Conteúdo'}
             </h2>
@@ -322,18 +338,24 @@ export default function IntegracoesPage() {
                 <label className="block text-xs font-medium text-slate-300 mb-1">Plataforma / Tipo de Conteúdo</label>
                 <select
                   value={tipo}
-                  onChange={(e: any) => setTipo(e.target.value)}
+                  onChange={(e: any) => {
+                    const nextTipo = e.target.value;
+                    setTipo(nextTipo);
+                    if (nextTipo !== 'blog') {
+                      setRepetirQuandoFilaAcabar(false);
+                    }
+                  }}
                   className="w-full glass-input px-3.5 py-2 rounded-xl text-sm"
                 >
                   <option value="youtube" className="bg-slate-900 text-white">YouTube (Canal / Vídeos Novos)</option>
                   <option value="instagram" className="bg-slate-900 text-white">Instagram (Username via RSSHub Container)</option>
-                  <option value="blog" className="bg-slate-900 text-white">Blog Institucional (Feed RSS / Postagens)</option>
+                  <option value="blog" className="bg-slate-900 text-white">Blog / Feed RSS (Postagens e Links)</option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">
-                  {tipo === 'instagram' ? 'Nome do Usuário (@instagram)' : tipo === 'youtube' ? 'URL do Canal ou Feed XML' : 'URL do Feed do Blog'}
+                  {tipo === 'instagram' ? 'Nome do Usuário (@instagram)' : tipo === 'youtube' ? 'URL do Canal ou Feed XML' : 'URL do Feed RSS'}
                 </label>
                 <input
                   type="text"
@@ -345,7 +367,7 @@ export default function IntegracoesPage() {
                       ? '@isentidos'
                       : tipo === 'youtube'
                       ? 'https://www.youtube.com/channel/UC123...'
-                      : 'https://isentidos.com.br/feed'
+                      : 'https://rss.isentidos.com.br/rss.xml'
                   }
                   className="w-full glass-input px-3.5 py-2 rounded-xl text-sm"
                 />
@@ -383,6 +405,56 @@ export default function IntegracoesPage() {
                 <p className="text-[11px] text-slate-400">
                   Defina a quantidade de conteúdos da busca retroativa liberados automaticamente por período.
                 </p>
+
+                {/* Opção de Repetição quando a fila acabar (RSS / Blog) */}
+                <div className="pt-3 border-t border-white/10 space-y-2.5">
+                  <div className="flex items-start space-x-2">
+                    <input
+                      type="checkbox"
+                      id="repetirQuandoFilaAcabar"
+                      checked={tipo === 'blog' ? repetirQuandoFilaAcabar : false}
+                      disabled={tipo !== 'blog'}
+                      onChange={(e) => setRepetirQuandoFilaAcabar(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-700 bg-slate-900 text-sky-500 focus:ring-sky-500 disabled:opacity-40"
+                    />
+                    <div className="space-y-0.5">
+                      <label
+                        htmlFor="repetirQuandoFilaAcabar"
+                        className={`text-xs font-semibold ${tipo === 'blog' ? 'text-slate-200 cursor-pointer' : 'text-slate-500'}`}
+                      >
+                        Repetir quando a fila acabar
+                      </label>
+                      <p className="text-[11px] text-slate-400">
+                        {tipo === 'blog'
+                          ? 'Recoloca na fila apenas links ativos do RSS que já cumpriram o intervalo mínimo, dando prioridade a links novos.'
+                          : 'Disponível para integrações por Feed RSS (Blog).'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {tipo === 'blog' && repetirQuandoFilaAcabar && (
+                    <div className="pl-6 space-y-1">
+                      <label
+                        htmlFor="repetirIntervaloDias"
+                        className="block text-[11px] font-medium text-slate-300"
+                      >
+                        Intervalo mínimo entre repetições (dias)
+                      </label>
+                      <input
+                        id="repetirIntervaloDias"
+                        type="number"
+                        min="1"
+                        required
+                        value={repetirIntervaloDias}
+                        onChange={(e) => setRepetirIntervaloDias(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                        className="w-full glass-input px-3.5 py-2 rounded-xl text-sm"
+                      />
+                      <p className="text-[11px] text-slate-400">
+                        Padrão: 30 dias para o mesmo link no mesmo grupo. Links pausados/removidos do feed saem da rotação.
+                      </p>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center space-x-2 pt-1">

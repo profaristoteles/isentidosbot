@@ -126,6 +126,125 @@ export async function initDb() {
     // 7. Migrações de Segurança Anti-Spam / Anti-Bots Internacionais
     await runStep('Adicionar coluna bloquear_internacionais em grupos', 'ALTER TABLE grupos ADD COLUMN IF NOT EXISTS bloquear_internacionais BOOLEAN DEFAULT false;');
 
+    // 8. Migrações de Repetição RSS quando a fila acabar + Histórico e Entregas por Grupo
+    await runStep(
+      'Adicionar coluna repetir_quando_fila_acabar em integracoes',
+      'ALTER TABLE integracoes ADD COLUMN IF NOT EXISTS repetir_quando_fila_acabar BOOLEAN NOT NULL DEFAULT false;'
+    );
+    await runStep(
+      'Adicionar coluna repetir_intervalo_dias em integracoes',
+      'ALTER TABLE integracoes ADD COLUMN IF NOT EXISTS repetir_intervalo_dias INTEGER NOT NULL DEFAULT 30;'
+    );
+    await runStep('Adicionar coluna item_key em fila_conteudo', 'ALTER TABLE fila_conteudo ADD COLUMN IF NOT EXISTS item_key TEXT;');
+    await runStep('Adicionar coluna guid em fila_conteudo', 'ALTER TABLE fila_conteudo ADD COLUMN IF NOT EXISTS guid TEXT;');
+    await runStep(
+      'Adicionar coluna eh_repeticao em fila_conteudo',
+      'ALTER TABLE fila_conteudo ADD COLUMN IF NOT EXISTS eh_repeticao BOOLEAN NOT NULL DEFAULT false;'
+    );
+    await runStep(
+      'Adicionar coluna prioridade em fila_conteudo',
+      'ALTER TABLE fila_conteudo ADD COLUMN IF NOT EXISTS prioridade INTEGER NOT NULL DEFAULT 1;'
+    );
+    await runStep(
+      'Adicionar coluna referencia_ordenacao em fila_conteudo',
+      'ALTER TABLE fila_conteudo ADD COLUMN IF NOT EXISTS referencia_ordenacao TIMESTAMPTZ;'
+    );
+    await runStep(
+      'Adicionar coluna iniciado_em em fila_conteudo',
+      'ALTER TABLE fila_conteudo ADD COLUMN IF NOT EXISTS iniciado_em TIMESTAMPTZ;'
+    );
+    await runStep(
+      'Adicionar coluna processado_em em fila_conteudo',
+      'ALTER TABLE fila_conteudo ADD COLUMN IF NOT EXISTS processado_em TIMESTAMPTZ;'
+    );
+    await runStep(
+      'Adicionar coluna motivo_status em fila_conteudo',
+      'ALTER TABLE fila_conteudo ADD COLUMN IF NOT EXISTS motivo_status TEXT;'
+    );
+    await runStep(
+      'Preencher item_key legado em fila_conteudo',
+      'UPDATE fila_conteudo SET item_key = link WHERE item_key IS NULL AND link IS NOT NULL;'
+    );
+    await runStep(
+      'Cancelar duplicatas ativas legadas em fila_conteudo antes do índice único',
+      `WITH duplicatas AS (
+         SELECT id,
+                ROW_NUMBER() OVER (
+                  PARTITION BY integracao_id, item_key
+                  ORDER BY data_publicacao_original ASC NULLS LAST, id ASC
+                ) AS rn
+         FROM fila_conteudo
+         WHERE item_key IS NOT NULL AND status IN ('pendente', 'processando')
+       )
+       UPDATE fila_conteudo
+       SET status = 'cancelado',
+           motivo_status = 'Duplicata legada removida na migração'
+       WHERE id IN (SELECT id FROM duplicatas WHERE rn > 1);`
+    );
+    await runStep(
+      'Criar índice único parcial idx_fila_conteudo_unique_ativo',
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_fila_conteudo_unique_ativo ON fila_conteudo (integracao_id, item_key) WHERE item_key IS NOT NULL AND status IN ('pendente', 'processando');"
+    );
+    await runStep(
+      'Criar índice idx_fila_conteudo_prioridade',
+      'CREATE INDEX IF NOT EXISTS idx_fila_conteudo_prioridade ON fila_conteudo (integracao_id, status, prioridade ASC, referencia_ordenacao ASC, data_publicacao_original ASC, id ASC);'
+    );
+    await runStep(
+      'Criar índice idx_fila_conteudo_processado_em',
+      'CREATE INDEX IF NOT EXISTS idx_fila_conteudo_processado_em ON fila_conteudo (integracao_id, processado_em DESC);'
+    );
+    await runStep('Criar tabela fila_conteudo_entregas', `
+      CREATE TABLE IF NOT EXISTS fila_conteudo_entregas (
+          id SERIAL PRIMARY KEY,
+          fila_conteudo_id INTEGER NOT NULL REFERENCES fila_conteudo(id) ON DELETE CASCADE,
+          integracao_id INTEGER NOT NULL REFERENCES integracoes(id) ON DELETE CASCADE,
+          grupo_id INTEGER NOT NULL REFERENCES grupos(id) ON DELETE CASCADE,
+          item_key TEXT NOT NULL,
+          link TEXT NOT NULL,
+          status VARCHAR(30) NOT NULL,
+          erro_mensagem TEXT,
+          provider_message_id TEXT,
+          tentado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          concluido_em TIMESTAMPTZ,
+          UNIQUE(fila_conteudo_id, grupo_id)
+      );
+    `);
+    await runStep(
+      'Criar índice idx_fila_conteudo_entregas_integracao_grupo',
+      'CREATE INDEX IF NOT EXISTS idx_fila_conteudo_entregas_integracao_grupo ON fila_conteudo_entregas (integracao_id, grupo_id, item_key);'
+    );
+    await runStep(
+      'Criar índice idx_fila_conteudo_entregas_status',
+      'CREATE INDEX IF NOT EXISTS idx_fila_conteudo_entregas_status ON fila_conteudo_entregas (integracao_id, status);'
+    );
+    await runStep('Criar tabela integracao_item_grupo_historico', `
+      CREATE TABLE IF NOT EXISTS integracao_item_grupo_historico (
+          id SERIAL PRIMARY KEY,
+          integracao_id INTEGER NOT NULL REFERENCES integracoes(id) ON DELETE CASCADE,
+          grupo_id INTEGER NOT NULL REFERENCES grupos(id) ON DELETE CASCADE,
+          item_key TEXT NOT NULL,
+          guid TEXT,
+          ultimo_link TEXT NOT NULL,
+          ultimo_titulo TEXT,
+          ultimo_status VARCHAR(30) NOT NULL,
+          ultimo_enviado_em TIMESTAMPTZ,
+          ultima_tentativa_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          total_envios INTEGER NOT NULL DEFAULT 0,
+          ultimo_erro TEXT,
+          revisao_pendente BOOLEAN NOT NULL DEFAULT false,
+          atualizado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(integracao_id, grupo_id, item_key)
+      );
+    `);
+    await runStep(
+      'Criar índice idx_integracao_item_grupo_hist_lookup',
+      'CREATE INDEX IF NOT EXISTS idx_integracao_item_grupo_hist_lookup ON integracao_item_grupo_historico (integracao_id, item_key);'
+    );
+    await runStep(
+      'Criar índice idx_integracao_item_grupo_hist_revisao',
+      'CREATE INDEX IF NOT EXISTS idx_integracao_item_grupo_hist_revisao ON integracao_item_grupo_historico (integracao_id, revisao_pendente) WHERE revisao_pendente = true;'
+    );
+
     console.log('✅ Todas as tabelas, migrações e índices foram verificados e sincronizados com sucesso.');
 
     // Criar Usuário Admin Padrão se não existir

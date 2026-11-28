@@ -31,6 +31,20 @@ export function isInternationalNumber(jidOrPhone: string): boolean {
   return true;
 }
 
+export class EvolutionApiError extends Error {
+  code?: string;
+  httpStatus?: number;
+  uncertain?: boolean;
+
+  constructor(message: string, options?: { code?: string; httpStatus?: number; uncertain?: boolean }) {
+    super(message);
+    this.name = 'EvolutionApiError';
+    this.code = options?.code;
+    this.httpStatus = options?.httpStatus;
+    this.uncertain = options?.uncertain;
+  }
+}
+
 export async function sendTextMessage(
   jid: string,
   text: string,
@@ -62,8 +76,13 @@ export async function sendTextMessage(
     return response.data;
   } catch (error: any) {
     const detail = error?.response?.data?.message || error?.response?.data || error.message;
+    const httpStatus = error?.response?.status;
+    const code = error?.code;
     console.error(`❌ Erro ao enviar mensagem para ${jid} via Evolution API:`, detail);
-    throw new Error(`Evolution API (${url}): ${typeof detail === 'object' ? JSON.stringify(detail) : detail}`);
+    throw new EvolutionApiError(
+      `Evolution API (${url}): ${typeof detail === 'object' ? JSON.stringify(detail) : detail}`,
+      { code, httpStatus }
+    );
   }
 }
 
