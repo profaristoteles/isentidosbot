@@ -26,6 +26,7 @@ import {
   Info,
   Calendar,
   Sparkles,
+  AtSign,
 } from 'lucide-react';
 
 const DIAS_SEMANA_OPCOES = [
@@ -78,6 +79,7 @@ export default function AgendamentosPage() {
   const [mensagem, setMensagem] = useState('');
   const [dataEnvio, setDataEnvio] = useState('');
   const [arquivo, setArquivo] = useState<File | null>(null);
+  const [marcarTodos, setMarcarTodos] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Recurrent fields
@@ -130,6 +132,7 @@ export default function AgendamentosPage() {
     setDataEnvio(localIso);
     setMensagem('');
     setArquivo(null);
+    setMarcarTodos(false);
     setModoEnvio('agendado');
 
     // Grupos
@@ -163,6 +166,7 @@ export default function AgendamentosPage() {
     setGrupoIds([item.grupo_id]);
     setMensagem(item.mensagem || '');
     setArquivo(null);
+    setMarcarTodos(Boolean(item.marcar_todos));
     setGrupoSearch('');
 
     // Intervalo salvo
@@ -292,6 +296,7 @@ export default function AgendamentosPage() {
 
     formData.append('mensagem', mensagem.trim());
     formData.append('intervalo_envio_segundos', String(intervaloEnvio));
+    formData.append('marcar_todos', marcarTodos ? 'true' : 'false');
 
     if (arquivo) {
       formData.append('arquivo', arquivo);
@@ -613,8 +618,19 @@ export default function AgendamentosPage() {
                         <span className="text-slate-500">Apenas texto</span>
                       )}
                     </td>
-                    <td className="py-4 px-5 text-xs text-slate-300 max-w-xs truncate">
-                      {item.mensagem || '-'}
+                    <td className="py-4 px-5 text-xs text-slate-300 max-w-xs">
+                      <div className="flex items-center space-x-1.5">
+                        {item.marcar_todos && (
+                          <span
+                            className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 inline-flex items-center space-x-0.5 text-[10px] font-semibold shrink-0"
+                            title="Marca todos os participantes do grupo"
+                          >
+                            <AtSign className="w-2.5 h-2.5" />
+                            <span>Todos</span>
+                          </span>
+                        )}
+                        <span className="truncate">{item.mensagem || '-'}</span>
+                      </div>
                     </td>
                     <td className="py-4 px-5 text-xs">
                       {item.recorrente ? (
@@ -1117,6 +1133,27 @@ export default function AgendamentosPage() {
                   placeholder="Ex: Segue a apostila da aula de hoje! Bons estudos..."
                   className="w-full glass-input p-3.5 rounded-xl text-sm"
                 />
+              </div>
+
+              {/* 6. MARCAR TODOS OS USUÁRIOS DO GRUPO */}
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20">
+                <label className="flex items-start space-x-3 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={marcarTodos}
+                    onChange={(e) => setMarcarTodos(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-amber-500/40 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                  />
+                  <div className="space-y-0.5">
+                    <span className="flex items-center space-x-1.5 text-xs font-bold text-amber-300">
+                      <AtSign className="w-3.5 h-3.5" />
+                      <span>Marcar todos os usuários do grupo (@todos)</span>
+                    </span>
+                    <p className="text-[11px] text-slate-300">
+                      Notifica todos os participantes de cada grupo selecionado (funciona em mensagens de texto e na legenda de arquivos/mídias). Use com moderação.
+                    </p>
+                  </div>
+                </label>
               </div>
 
               {/* FOOTER ACTIONS */}

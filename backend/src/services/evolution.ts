@@ -45,14 +45,17 @@ export class EvolutionApiError extends Error {
   }
 }
 
-export async function sendTextMessage(
+export interface SendMessageOptions {
+  delay?: number;
+  mentions?: string[];
+  mentionsEveryOne?: boolean;
+}
+
+export function buildTextMessagePayload(
   jid: string,
   text: string,
-  options?: { delay?: number; mentions?: string[] }
+  options?: SendMessageOptions
 ) {
-  const { baseURL, instance, headers } = getEvolutionConfig();
-  const url = `${baseURL}/message/sendText/${instance}`;
-
   const payload: any = {
     number: jid,
     text: text,
@@ -62,14 +65,68 @@ export async function sendTextMessage(
     },
   };
 
-  if (options?.mentions && options.mentions.length > 0) {
+  // IMPORTANTE (Evolution API v2.3.x): só incluir `mentionsEveryOne` quando true,
+  // pois enviar `mentionsEveryOne: false` pode acionar menção global por bug da v2.3.7.
+  if (options?.mentionsEveryOne === true) {
+    payload.mentionsEveryOne = true;
+  } else if (options?.mentions && options.mentions.length > 0) {
     payload.mentioned = options.mentions;
     payload.options = {
       mentions: options.mentions,
     };
   }
 
-  console.log(`🚀 [Evolution API Call] Disparando POST em ${url} | Instância: "${instance}"`);
+  return payload;
+}
+
+export function buildMediaMessagePayload(
+  jid: string,
+  mediaUrl: string,
+  fileName: string,
+  caption?: string,
+  options?: Pick<SendMessageOptions, 'mentions' | 'mentionsEveryOne'>
+) {
+  let mediaType = 'document';
+  const lowerName = fileName.toLowerCase();
+  if (lowerName.endsWith('.png') || lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg') || lowerName.endsWith('.webp')) {
+    mediaType = 'image';
+  } else if (lowerName.endsWith('.mp4') || lowerName.endsWith('.mkv')) {
+    mediaType = 'video';
+  }
+
+  const payload: any = {
+    number: jid,
+    media: mediaUrl,
+    mediatype: mediaType,
+    fileName: fileName,
+    caption: caption || '',
+  };
+
+  // IMPORTANTE (Evolution API v2.3.x): só incluir `mentionsEveryOne` quando true.
+  if (options?.mentionsEveryOne === true) {
+    payload.mentionsEveryOne = true;
+  } else if (options?.mentions && options.mentions.length > 0) {
+    payload.mentioned = options.mentions;
+    payload.options = {
+      mentions: options.mentions,
+    };
+  }
+
+  return payload;
+}
+
+export async function sendTextMessage(
+  jid: string,
+  text: string,
+  options?: SendMessageOptions
+) {
+  const { baseURL, instance, headers } = getEvolutionConfig();
+  const url = `${baseURL}/message/sendText/${instance}`;
+  const payload = buildTextMessagePayload(jid, text, options);
+
+  console.log(
+    `🚀 [Evolution API Call] Disparando POST em ${url} | Instância: "${instance}"${options?.mentionsEveryOne ? ' | Marcar todos: SIM' : ''}`
+  );
 
   try {
     const response = await axios.post(url, payload, { headers, timeout: 20000 });
@@ -124,27 +181,20 @@ export async function removeGroupParticipant(groupJid: string, participants: str
   }
 }
 
-export async function sendMediaMessage(jid: string, mediaUrl: string, fileName: string, caption?: string) {
+export async function sendMediaMessage(
+  jid: string,
+  mediaUrl: string,
+  fileName: string,
+  caption?: string,
+  options?: Pick<SendMessageOptions, 'mentions' | 'mentionsEveryOne'>
+) {
   const { baseURL, instance, headers } = getEvolutionConfig();
   const url = `${baseURL}/message/sendMedia/${instance}`;
+  const payload = buildMediaMessagePayload(jid, mediaUrl, fileName, caption, options);
 
-  let mediaType = 'document';
-  const lowerName = fileName.toLowerCase();
-  if (lowerName.endsWith('.png') || lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg') || lowerName.endsWith('.webp')) {
-    mediaType = 'image';
-  } else if (lowerName.endsWith('.mp4') || lowerName.endsWith('.mkv')) {
-    mediaType = 'video';
-  }
-
-  const payload = {
-    number: jid,
-    media: mediaUrl,
-    mediatype: mediaType,
-    fileName: fileName,
-    caption: caption || '',
-  };
-
-  console.log(`🚀 [Evolution API Call] Disparando POST em ${url} | Instância: "${instance}"`);
+  console.log(
+    `🚀 [Evolution API Call] Disparando POST em ${url} | Instância: "${instance}"${options?.mentionsEveryOne ? ' | Marcar todos: SIM' : ''}`
+  );
 
   try {
     const response = await axios.post(url, payload, { headers, timeout: 35000 });

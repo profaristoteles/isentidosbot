@@ -63,16 +63,18 @@ async function dispatchImmediateBatch(items: any[], delaySeconds: number) {
       const group = groupRes.rows[0];
 
       // Disparar via Evolution API
+      const sendOptions = item.marcar_todos ? { mentionsEveryOne: true } : undefined;
       let response;
       if (item.arquivo_url && item.arquivo_url.trim() !== '') {
         response = await sendMediaMessage(
           group.jid_whatsapp,
           item.arquivo_url,
           item.nome_arquivo || 'arquivo.pdf',
-          item.mensagem || ''
+          item.mensagem || '',
+          sendOptions
         );
       } else if (item.mensagem) {
-        response = await sendTextMessage(group.jid_whatsapp, item.mensagem);
+        response = await sendTextMessage(group.jid_whatsapp, item.mensagem, sendOptions);
       }
 
       // Marcar como enviado
@@ -84,7 +86,7 @@ async function dispatchImmediateBatch(items: any[], delaySeconds: number) {
         [
           'agendamento',
           item.grupo_id,
-          `Envio imediato #${item.id} ("${item.nome_arquivo || 'Texto'}") entregue com sucesso para o grupo "${group.nome}"`,
+          `Envio imediato #${item.id} ("${item.nome_arquivo || 'Texto'}")${item.marcar_todos ? ' [marcar todos]' : ''} entregue com sucesso para o grupo "${group.nome}"`,
           'sucesso',
         ]
       );
@@ -130,11 +132,13 @@ router.post('/', upload.single('arquivo'), async (req: AuthRequest, res: Respons
     data_fim,
     intervalo_envio_segundos,
     envio_imediato,
+    marcar_todos,
   } = req.body;
   const file = req.file;
 
   const isRecorrente = recorrente === 'true' || recorrente === true;
   const isEnvioImediato = envio_imediato === 'true' || envio_imediato === true;
+  const isMarcarTodos = marcar_todos === 'true' || marcar_todos === true;
 
   // Extrair lista de IDs de grupos
   let targetGrupoIds: number[] = [];
@@ -217,9 +221,9 @@ router.post('/', upload.single('arquivo'), async (req: AuthRequest, res: Respons
         const insertRes = await query(
           `INSERT INTO agendamentos (
             grupo_id, arquivo_url, nome_arquivo, tipo_arquivo, mensagem,
-            data_envio, recorrente, intervalo_envio_segundos, lote_id, status
+            data_envio, recorrente, intervalo_envio_segundos, lote_id, marcar_todos, status
            )
-           VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, false, $6, $7, 'processando')
+           VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, false, $6, $7, $8, 'processando')
            RETURNING *`,
           [
             gid,
@@ -229,6 +233,7 @@ router.post('/', upload.single('arquivo'), async (req: AuthRequest, res: Respons
             mensagem || '',
             intervaloEnvioSegundos,
             loteId,
+            isMarcarTodos,
           ]
         );
         createdRows.push(insertRes.rows[0]);
@@ -253,9 +258,9 @@ router.post('/', upload.single('arquivo'), async (req: AuthRequest, res: Respons
           `INSERT INTO agendamentos (
             grupo_id, arquivo_url, nome_arquivo, tipo_arquivo, mensagem,
             data_envio, recorrente, tipo_recorrencia, dias_semana, intervalo_dias,
-            horario, data_fim, intervalo_envio_segundos, lote_id, status
+            horario, data_fim, intervalo_envio_segundos, lote_id, marcar_todos, status
            )
-           VALUES ($1, $2, $3, $4, $5, NULL, true, $6, $7, $8, $9, $10, $11, $12, 'ativo')
+           VALUES ($1, $2, $3, $4, $5, NULL, true, $6, $7, $8, $9, $10, $11, $12, $13, 'ativo')
            RETURNING *`,
           [
             gid,
@@ -270,6 +275,7 @@ router.post('/', upload.single('arquivo'), async (req: AuthRequest, res: Respons
             data_fim || null,
             intervaloEnvioSegundos,
             loteId,
+            isMarcarTodos,
           ]
         );
         createdRows.push(insertRes.rows[0]);
@@ -295,9 +301,9 @@ router.post('/', upload.single('arquivo'), async (req: AuthRequest, res: Respons
         const insertRes = await query(
           `INSERT INTO agendamentos (
             grupo_id, arquivo_url, nome_arquivo, tipo_arquivo, mensagem,
-            data_envio, recorrente, intervalo_envio_segundos, lote_id, status
+            data_envio, recorrente, intervalo_envio_segundos, lote_id, marcar_todos, status
            )
-           VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, 'pendente')
+           VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, 'pendente')
            RETURNING *`,
           [
             gid,
@@ -308,6 +314,7 @@ router.post('/', upload.single('arquivo'), async (req: AuthRequest, res: Respons
             baseIso,
             intervaloEnvioSegundos,
             loteId,
+            isMarcarTodos,
           ]
         );
         createdRows.push(insertRes.rows[0]);
@@ -335,6 +342,7 @@ router.put('/:id', upload.single('arquivo'), async (req: AuthRequest, res: Respo
     horario,
     data_fim,
     status,
+    marcar_todos,
   } = req.body;
   const file = req.file;
 
@@ -348,6 +356,10 @@ router.put('/:id', upload.single('arquivo'), async (req: AuthRequest, res: Respo
     const isRecorrente = recorrente !== undefined 
       ? (recorrente === 'true' || recorrente === true)
       : current.recorrente;
+
+    const updatedMarcarTodos = marcar_todos !== undefined
+      ? (marcar_todos === 'true' || marcar_todos === true)
+      : Boolean(current.marcar_todos);
 
     let parsedDiasSemana: number[] | null = current.dias_semana;
     if (isRecorrente && (tipo_recorrencia === 'dias_semana' || current.tipo_recorrencia === 'dias_semana')) {
@@ -406,9 +418,10 @@ router.put('/:id', upload.single('arquivo'), async (req: AuthRequest, res: Respo
            horario = $11,
            data_fim = $12,
            intervalo_envio_segundos = $13,
-           status = $14,
+           marcar_todos = $14,
+           status = $15,
            erro_mensagem = NULL
-       WHERE id = $15
+       WHERE id = $16
        RETURNING *`,
       [
         grupo_id || current.grupo_id,
@@ -424,6 +437,7 @@ router.put('/:id', upload.single('arquivo'), async (req: AuthRequest, res: Respo
         isRecorrente ? (horario || current.horario) : null,
         isRecorrente ? (data_fim !== undefined ? data_fim : current.data_fim) : null,
         updatedIntervalo,
+        updatedMarcarTodos,
         updatedStatus,
         id,
       ]
@@ -454,16 +468,18 @@ router.post('/:id/reenviar', async (req: AuthRequest, res: Response) => {
 
     const item = itemRes.rows[0];
 
+    const sendOptions = item.marcar_todos ? { mentionsEveryOne: true } : undefined;
     let response;
     if (item.arquivo_url && item.arquivo_url.trim() !== '') {
       response = await sendMediaMessage(
         item.jid_whatsapp,
         item.arquivo_url,
         item.nome_arquivo || 'arquivo.pdf',
-        item.mensagem || ''
+        item.mensagem || '',
+        sendOptions
       );
     } else if (item.mensagem) {
-      response = await sendTextMessage(item.jid_whatsapp, item.mensagem);
+      response = await sendTextMessage(item.jid_whatsapp, item.mensagem, sendOptions);
     } else {
       return res.status(400).json({ error: 'Agendamento sem mídia ou texto para enviar.' });
     }
@@ -472,7 +488,7 @@ router.post('/:id/reenviar', async (req: AuthRequest, res: Response) => {
     await query(`UPDATE agendamentos SET status = $1, erro_mensagem = NULL WHERE id = $2`, [updatedStatus, id]);
     await query(
       `INSERT INTO logs (tipo_evento, grupo_id, detalhe, status) VALUES ($1, $2, $3, $4)`,
-      ['agendamento', item.grupo_id, `Reenvio manual do agendamento #${id} executado com sucesso.`, 'sucesso']
+      ['agendamento', item.grupo_id, `Reenvio manual do agendamento #${id}${item.marcar_todos ? ' [marcar todos]' : ''} executado com sucesso.`, 'sucesso']
     );
 
     return res.json({ message: 'Agendamento reenviado com sucesso!', response });

@@ -121,6 +121,7 @@ export async function initDb() {
     // 6. Migrações de Multi-grupos e Controle de Intervalo Anti-Bloqueio
     await runStep('Adicionar coluna intervalo_envio_segundos em agendamentos', 'ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS intervalo_envio_segundos INTEGER DEFAULT 15;');
     await runStep('Adicionar coluna lote_id em agendamentos', 'ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS lote_id VARCHAR(50);');
+    await runStep('Adicionar coluna marcar_todos em agendamentos', 'ALTER TABLE agendamentos ADD COLUMN IF NOT EXISTS marcar_todos BOOLEAN NOT NULL DEFAULT false;');
     await runStep('Criar índice idx_agendamentos_lote_id', 'CREATE INDEX IF NOT EXISTS idx_agendamentos_lote_id ON agendamentos (lote_id);');
 
     // 7. Migrações de Segurança Anti-Spam / Anti-Bots Internacionais

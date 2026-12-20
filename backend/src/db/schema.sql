@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS agendamentos (
     erro_mensagem TEXT,
     intervalo_envio_segundos INTEGER DEFAULT 15,
     lote_id VARCHAR(50),
+    marcar_todos BOOLEAN NOT NULL DEFAULT false,
     criado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -106,6 +106,7 @@ async function processScheduledDispatches() {
       }
 
       try {
+        const sendOptions = item.marcar_todos ? { mentionsEveryOne: true } : undefined;
         let response;
         if (item.arquivo_url && item.arquivo_url.trim() !== '') {
           // Enviar arquivo / mídia
@@ -113,11 +114,12 @@ async function processScheduledDispatches() {
             item.jid_whatsapp,
             item.arquivo_url,
             item.nome_arquivo || 'arquivo.pdf',
-            item.mensagem || ''
+            item.mensagem || '',
+            sendOptions
           );
         } else if (item.mensagem) {
           // Enviar apenas texto
-          response = await sendTextMessage(item.jid_whatsapp, item.mensagem);
+          response = await sendTextMessage(item.jid_whatsapp, item.mensagem, sendOptions);
         }
 
         // Atualizar status para enviado
@@ -132,7 +134,7 @@ async function processScheduledDispatches() {
           [
             'agendamento',
             item.grupo_id,
-            `Arquivo/Mensagem "${item.nome_arquivo || 'Texto'}" enviado com sucesso para o grupo "${item.grupo_nome}"`,
+            `Arquivo/Mensagem "${item.nome_arquivo || 'Texto'}"${item.marcar_todos ? ' [marcar todos]' : ''} enviado com sucesso para o grupo "${item.grupo_nome}"`,
             'sucesso',
           ]
         );
@@ -253,16 +255,18 @@ export async function processRecurringDispatches() {
 
         // 5. Realizar disparo
         try {
+          const sendOptions = item.marcar_todos ? { mentionsEveryOne: true } : undefined;
           let response;
           if (item.arquivo_url && item.arquivo_url.trim() !== '') {
             response = await sendMediaMessage(
               item.jid_whatsapp,
               item.arquivo_url,
               item.nome_arquivo || 'arquivo.pdf',
-              item.mensagem || ''
+              item.mensagem || '',
+              sendOptions
             );
           } else if (item.mensagem) {
-            response = await sendTextMessage(item.jid_whatsapp, item.mensagem);
+            response = await sendTextMessage(item.jid_whatsapp, item.mensagem, sendOptions);
           }
 
           // Gravar Log de sucesso com tipo_evento: "agendamento_recorrente"
@@ -271,7 +275,7 @@ export async function processRecurringDispatches() {
             [
               'agendamento_recorrente',
               item.grupo_id,
-              `Disparo recorrente #${item.id} ("${item.nome_arquivo || 'Texto'}") enviado com sucesso para o grupo "${item.grupo_nome}"`,
+              `Disparo recorrente #${item.id} ("${item.nome_arquivo || 'Texto'}")${item.marcar_todos ? ' [marcar todos]' : ''} enviado com sucesso para o grupo "${item.grupo_nome}"`,
               'sucesso',
             ]
           );
